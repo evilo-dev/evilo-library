@@ -4,7 +4,7 @@ The Kotlin Multiplatform SDK for evilo plugins.
 
 ```kotlin
 dependencies {
-    api("io.github.crowforkotlin.evilo:evilo-library:2.0.1")
+    api("io.github.crowforkotlin.evilo:evilo-library:2.1.0")
 }
 ```
 

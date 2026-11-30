@@ -1,5 +1,8 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package crow.evilo.plugin.api
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
@@ -65,6 +68,8 @@ data class PluginFilterField(
     val maxLength: Int = 256,
     val dependencies: List<PluginFilterDependency> = emptyList(),
     val localMetadataKey: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val dynamicOptions: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val optionDependencies: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -101,6 +106,7 @@ data class PluginAccessRequirement(
     val kind: PluginAccessKind,
     val required: Boolean = false,
     val actionId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val interactionEntryId: String? = null,
 )
 
 /** Grants are shown for explicit host approval. Declaring them never authorizes insertion. */
@@ -119,6 +125,8 @@ data class PluginConfiguration(
     val groups: List<PluginFilterGroup> = emptyList(),
     val access: List<PluginAccessRequirement> = emptyList(),
     val actions: List<PluginAccessAction> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val scopedGroups: List<PluginScopedFilterGroup> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val entries: List<PluginInteractionEntry> = emptyList(),
 )
 
 /** Opaque identifier only. It is valid solely in the host session that issued it. */
@@ -137,6 +145,11 @@ data class PluginAccessState(
 )
 
 private val CONFIGURATION_ID = Regex("[a-z][a-z0-9_.-]{0,63}")
+private val SENSITIVE_INPUT_WORDS = setOf("token", "secret", "credential", "password", "authorization", "cookie")
+
+internal fun isPluginConfigurationId(id: String): Boolean = CONFIGURATION_ID.matches(id)
+internal fun isPluginInputId(id: String): Boolean = isPluginConfigurationId(id) &&
+    id.split('.', '_', '-').none { it in SENSITIVE_INPUT_WORDS }
 
 fun validatePluginLabel(label: PluginLabel) {
     require(label.fallback.isNotBlank() && label.fallback.length <= 512 && label.localized.size <= 16) { "Invalid configuration label." }
@@ -146,18 +159,28 @@ fun validatePluginLabel(label: PluginLabel) {
 
 fun validateConfiguration(configuration: PluginConfiguration) {
     require(PluginJson.encodeToString(configuration).encodeToByteArray().size <= 12 * 1024) { "Configuration exceeds 12 KiB." }
-    require(configuration.groups.size <= 8 && configuration.access.size <= 16 && configuration.actions.size <= 16) { "Too many configuration sections." }
-    val fields = configuration.groups.flatMap { it.fields }
+    val groups = configuration.groups + configuration.scopedGroups.map { it.group }
+    require(groups.size <= 8 && configuration.access.size <= 16 && configuration.actions.size <= 16) { "Too many configuration sections." }
+    val fields = groups.flatMap { it.fields }
     require(fields.size <= 32 && fields.distinctBy { it.id }.size == fields.size) { "Invalid configuration field count or IDs." }
-    require(configuration.groups.distinctBy { it.id }.size == configuration.groups.size) { "Duplicate configuration group IDs." }
+    require(groups.distinctBy { it.id }.size == groups.size) { "Duplicate configuration group IDs." }
+    require(configuration.scopedGroups.all { it.surfaces.isNotEmpty() }) { "Scoped filter groups need at least one surface." }
+    val surfacesByGroup = configuration.scopedGroups.associate { it.group.id to it.surfaces }
     val earlier = mutableMapOf<String, PluginFilterField>()
-    configuration.groups.forEach { group ->
+    val earlierSurfaces = mutableMapOf<String, Set<PluginFilterSurface>>()
+    groups.forEach { group ->
+        val surfaces = surfacesByGroup[group.id] ?: PluginFilterSurface.entries.toSet()
         require(CONFIGURATION_ID.matches(group.id) && group.fields.size <= 16) { "Invalid configuration group." }
         validatePluginLabel(group.label)
         group.help?.let(::validatePluginLabel)
         group.fields.forEach { field ->
-            require(CONFIGURATION_ID.matches(field.id) && field.options.size <= 64 && field.dependencies.size <= 8 &&
-                field.id.split('.', '_', '-').none { it in setOf("token", "secret", "credential", "password", "authorization", "cookie") }) { "Invalid or credential-shaped configuration field." }
+            require(isPluginInputId(field.id) && field.dependencies.size <= 8 && field.optionDependencies.size <= 8) {
+                "Invalid or credential-shaped configuration field."
+            }
+            require(if (field.dynamicOptions) field.scope == PluginFilterScope.PROVIDER && field.control == PluginFilterControl.CHOICE &&
+                field.options.isEmpty() && field.defaultValue == null && !field.required else field.optionDependencies.isEmpty()) {
+                "Dynamic options require an optional provider choice without static options or defaults."
+            }
             validatePluginLabel(field.label)
             field.help?.let(::validatePluginLabel)
             require(field.control != PluginFilterControl.UNKNOWN || !field.required) { "Unsupported required filter control." }
@@ -168,8 +191,7 @@ fun validateConfiguration(configuration: PluginConfiguration) {
                     "Local metadata bindings require a bounded non-secret extension key."
                 }
             }
-            require(field.options.distinctBy { it.id }.size == field.options.size) { "Duplicate configuration options." }
-            field.options.forEach { require(CONFIGURATION_ID.matches(it.id)); validatePluginLabel(it.label) }
+            validatePluginFilterOptions(field.options)
             require(field.control in setOf(PluginFilterControl.CHOICE, PluginFilterControl.UNKNOWN) || field.options.isEmpty()) { "Only choices may declare options." }
             require(field.control in setOf(PluginFilterControl.CHOICE, PluginFilterControl.UNKNOWN) || !field.multiple) { "Only choices may be multiple." }
             require(field.min.isFinite() && field.max.isFinite() && field.step.isFinite() && field.min <= field.max && field.step > 0 &&
@@ -179,17 +201,28 @@ fun validateConfiguration(configuration: PluginConfiguration) {
             field.dependencies.forEach { dependency ->
                 val parent = requireNotNull(earlier[dependency.fieldId]) { "Dependencies must reference earlier fields, without cycles." }
                 require(parent.scope == field.scope && parent.control != PluginFilterControl.UNKNOWN &&
-                    (parent.scope != PluginFilterScope.LOCAL || parent.localMetadataKey != null)) { "Invalid dependency scope or control." }
+                    (parent.scope != PluginFilterScope.LOCAL || parent.localMetadataKey != null) &&
+                    earlierSurfaces.getValue(parent.id).containsAll(surfaces)) { "Invalid dependency scope, surface, or control." }
                 validatePluginFilterValue(parent, dependency.value)
             }
+            field.optionDependencies.forEach { id ->
+                val parent = requireNotNull(earlier[id]) { "Option dependencies must reference earlier fields." }
+                require(parent.scope == field.scope && parent.control != PluginFilterControl.UNKNOWN &&
+                    earlierSurfaces.getValue(id).containsAll(surfaces)) { "Invalid option dependency." }
+            }
             earlier[field.id] = field
+            earlierSurfaces[field.id] = surfaces
         }
     }
+    validatePluginInteractionEntries(configuration.entries)
     require(configuration.access.distinctBy { it.id }.size == configuration.access.size &&
         configuration.actions.distinctBy { it.id }.size == configuration.actions.size) { "Duplicate access IDs." }
     configuration.access.forEach { requirement ->
         require(CONFIGURATION_ID.matches(requirement.id)); validatePluginLabel(requirement.label)
         requirement.actionId?.let { actionId -> require(configuration.actions.any { it.id == actionId && it.requirementId == requirement.id }) { "Missing access action." } }
+        requirement.interactionEntryId?.let { entryId ->
+            require(configuration.entries.any { it.id == entryId && PluginInteractionLocation.ACCESS in it.locations }) { "Missing access interaction entry." }
+        }
     }
     configuration.actions.forEach { action ->
         require(CONFIGURATION_ID.matches(action.id) && configuration.access.any { it.id == action.requirementId }) { "Invalid access action." }
@@ -215,7 +248,7 @@ fun validatePluginFilterValue(field: PluginFilterField, value: PluginFilterValue
     when (field.control) {
         PluginFilterControl.CHOICE -> require(value.toggle == null && value.number == null && value.text == null &&
             (field.multiple || value.choiceIds.size <= 1) && (!field.required || value.choiceIds.isNotEmpty()) &&
-            value.choiceIds.all { id -> field.options.any { it.id == id } }) { "Invalid choice value." }
+            value.choiceIds.all { id -> if (field.dynamicOptions) isPluginConfigurationId(id) else field.options.any { it.id == id } }) { "Invalid choice value." }
         PluginFilterControl.TOGGLE -> require(channels == 1 && value.toggle != null) { "Invalid toggle value." }
         PluginFilterControl.RANGE -> {
             val number = requireNotNull(value.number) { "A range requires a number." }
@@ -232,21 +265,27 @@ fun isPluginFilterEnabled(field: PluginFilterField, values: Map<String, PluginFi
     field.dependencies.all { values[it.fieldId] == it.value }
 
 /** Defaults are materialized; disabled and unknown optional controls are omitted, never sent. */
-fun resolvePluginFilters(configuration: PluginConfiguration, values: Map<String, PluginFilterValue>, scope: PluginFilterScope? = null): Map<String, PluginFilterValue> {
+fun resolvePluginFilters(configuration: PluginConfiguration, values: Map<String, PluginFilterValue>, scope: PluginFilterScope? = null): Map<String, PluginFilterValue> =
+    resolvePluginFilterValues(configuration, values, scope, requireComplete = true)
+
+internal fun resolvePluginFilterValues(configuration: PluginConfiguration, values: Map<String, PluginFilterValue>,
+    scope: PluginFilterScope?, requireComplete: Boolean): Map<String, PluginFilterValue> {
     validateConfiguration(configuration)
     val fields = configuration.groups.flatMap { it.fields }
     require(values.size <= 32 && values.keys.all { id -> fields.any { it.id == id } }) { "Unknown filter field." }
+    fun validate(field: PluginFilterField, value: PluginFilterValue) =
+        validatePluginFilterValue(if (requireComplete) field else field.copy(required = false), value)
     values.forEach { (id, value) ->
         val field = fields.first { it.id == id }
-        if (field.control != PluginFilterControl.UNKNOWN) validatePluginFilterValue(field, value)
+        if (field.control != PluginFilterControl.UNKNOWN) validate(field, value)
     }
     val resolved = linkedMapOf<String, PluginFilterValue>()
     fields.forEach { field ->
         if (field.control != PluginFilterControl.UNKNOWN &&
             (field.scope != PluginFilterScope.LOCAL || field.localMetadataKey != null) && isPluginFilterEnabled(field, resolved)) {
             val value = values[field.id] ?: field.defaultValue
-            if (value != null) { validatePluginFilterValue(field, value); resolved[field.id] = value.copy(choiceIds = value.choiceIds.toList()) }
-            else require(!field.required) { "Missing required filter value." }
+            if (value != null) { validate(field, value); resolved[field.id] = value.copy(choiceIds = value.choiceIds.toList()) }
+            else require(!requireComplete || !field.required) { "Missing required filter value." }
         }
     }
     require(PluginJson.encodeToString(resolved).encodeToByteArray().size <= 8 * 1024) { "Filter selection exceeds 8 KiB." }

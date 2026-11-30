@@ -25,6 +25,7 @@ class MangaPluginAdapter(
                 PluginStep(request = request.request, context = PluginJson.encodeToString(request))
             }
             PluginOperationKind.CONTENT -> PluginStep(request = source.pagesRequest(requireNotNull(operation.chapter).toChapter()))
+            PluginOperationKind.FILTER_OPTIONS, PluginOperationKind.INTERACTION -> error("This legacy adapter does not support this operation.")
         }
         return PluginJson.encodeToString(step)
     }
@@ -49,6 +50,7 @@ class MangaPluginAdapter(
             }
             PluginOperationKind.CONTENT -> PluginStep(result = PluginResult(content = MediaContent(
                 images = source.parsePages(requireNotNull(operation.chapter).toChapter(), response))))
+            PluginOperationKind.FILTER_OPTIONS, PluginOperationKind.INTERACTION -> error("This legacy adapter does not support this operation.")
         }
         return PluginJson.encodeToString(step)
     }

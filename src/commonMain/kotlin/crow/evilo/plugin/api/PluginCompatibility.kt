@@ -26,10 +26,18 @@ fun validateProtocolRequirement(protocol: ProtocolRequirement) {
 fun validatePluginDescriptorConfiguration(descriptor: PluginDescriptor) {
     validateProtocolRequirement(descriptor.protocol)
     validateConfiguration(descriptor.configuration)
-    val declared = descriptor.protocol.requiredCapabilities + descriptor.protocol.optionalCapabilities
-    require(descriptor.configuration.groups.isEmpty() || HOST_FILTER_CAPABILITY in declared) { "Filters require an explicit capability declaration." }
-    require(descriptor.configuration.actions.none { it.kind == PluginAccessActionKind.SESSION_TOKEN } || HOST_ACCESS_CAPABILITY in declared) { "Session token actions require an explicit capability declaration." }
-    require(descriptor.configuration.groups.flatMap { it.fields }.none { it.required } || HOST_FILTER_CAPABILITY in descriptor.protocol.requiredCapabilities) { "Required filters require host filter support." }
+    val required = descriptor.protocol.requiredCapabilities
+    val declared = required + descriptor.protocol.optionalCapabilities
+    val configuration = descriptor.configuration
+    val scopedFields = configuration.scopedGroups.flatMap { it.group.fields }
+    val sharedFields = configuration.groups.flatMap { it.fields }
+    require((configuration.groups.isEmpty() && configuration.scopedGroups.isEmpty()) || HOST_FILTER_CAPABILITY in declared) { "Filters require an explicit capability declaration." }
+    require(sharedFields.none { it.dynamicOptions }) { "Dynamic filters must be in scoped groups so older hosts do not render them." }
+    require(configuration.scopedGroups.isEmpty() || HOST_SCOPED_FILTER_CAPABILITY in declared) { "Scoped filters require an explicit capability declaration." }
+    require(configuration.entries.isEmpty() || HOST_INTERACTION_CAPABILITY in declared) { "Plugin interaction entries require an explicit capability declaration." }
+    require(configuration.actions.none { it.kind == PluginAccessActionKind.SESSION_TOKEN } || HOST_ACCESS_CAPABILITY in declared) { "Session token actions require an explicit capability declaration." }
+    require((sharedFields + scopedFields).none { it.required } || HOST_FILTER_CAPABILITY in required) { "Required filters require host filter support." }
+    require(scopedFields.none { it.required } || HOST_SCOPED_FILTER_CAPABILITY in required) { "Required scoped filters require host scoped-filter support." }
     require(descriptor.configuration.access.none { it.required } || HOST_ACCESS_CAPABILITY in descriptor.protocol.requiredCapabilities) { "Required access requires host credential support." }
     descriptor.configuration.access.filter { it.required }.forEach { requirement ->
         require(descriptor.configuration.actions.any { it.id == requirement.actionId && it.requirementId == requirement.id &&
