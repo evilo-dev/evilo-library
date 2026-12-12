@@ -86,7 +86,7 @@ configure<MavenPublishBaseExtension> {
             "Kotlin Multiplatform media models and the plugin/host protocol used by the evilo " +
                 "application and its Wasmline plugins.",
         )
-        url.set("https://github.com/crowforkotlin/evilo-library/")
+        url.set("https://github.com/evilo-dev/evilo-library/")
         licenses {
             license {
                 name.set("MIT License")
@@ -100,9 +100,9 @@ configure<MavenPublishBaseExtension> {
             }
         }
         scm {
-            url.set("https://github.com/crowforkotlin/evilo-library/")
-            connection.set("scm:git:https://github.com/crowforkotlin/evilo-library.git")
-            developerConnection.set("scm:git:ssh://git@github.com/crowforkotlin/evilo-library.git")
+            url.set("https://github.com/evilo-dev/evilo-library/")
+            connection.set("scm:git:https://github.com/evilo-dev/evilo-library.git")
+            developerConnection.set("scm:git:ssh://git@github.com/evilo-dev/evilo-library.git")
         }
     }
 }
