@@ -18,6 +18,14 @@ const val HOST_HTTP_CAPABILITY = "http.request.v1"
 const val HOST_STORAGE_CAPABILITY = "storage.kv.v1"
 const val HOST_MEDIA_CAPABILITY = "media.catalog.v1"
 
+/**
+ * The host resumes an exchange that received no response (DNS, connect, TLS, read
+ * timeout) with [SourceResponse.TRANSPORT_FAILURE_STATUS] instead of aborting the
+ * operation, so the plugin can try another mirror. Plugins that do not declare this
+ * capability keep the fail-fast behavior.
+ */
+const val HOST_TRANSPORT_FAILURE_CAPABILITY = "http.transport-failure.v1"
+
 val PluginJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
